@@ -285,9 +285,14 @@ end
 --- @field rel_filename string
 --- @field file_bufnr number
 
---- @type fun(opts: GenerateDiffParams): vim.async.Task<{indices: IndicesHunk[], unified: string}?>
+--- @class GeneratedDiff
+--- @field indices IndicesHunk[]
+--- @field unified string
+--- @field changed_tick integer
+
+--- @type fun(opts: GenerateDiffParams): vim.async.Task<GeneratedDiff>
 local generate_diff = function(opts)
-  --- @return {indices: IndicesHunk[], unified: string}?
+  --- @return GeneratedDiff?
   return vim.async.run(function()
     --- @type string, string, integer
     local stderr, old_str, code = vim.async.await(M.read_index_file(opts.rel_filename)) --[[@as any]]
@@ -302,11 +307,12 @@ local generate_diff = function(opts)
     if not vim.api.nvim_buf_is_valid(opts.file_bufnr) then
       return nil
     end
+    local changed_tick = vim.api.nvim_buf_get_changedtick(opts.file_bufnr)
     local new_lines = vim.api.nvim_buf_get_lines(opts.file_bufnr, 0, -1, false)
     local new_str = table.concat(new_lines, "\n"):gsub("\n$", "") .. "\n"
     local indices = vim.text.diff(old_str, new_str, { result_type = "indices" }) --[[@as IndicesHunk[]?]]
     local unified = vim.text.diff(old_str, new_str, { result_type = "unified" }) --[[@as string]]
-    return { indices = indices, unified = unified }
+    return { indices = indices, unified = unified, changed_tick = changed_tick }
   end)
 end
 
@@ -316,6 +322,7 @@ end
 --- @field index_lines string[]
 --- @field is_untracked boolean
 --- @field is_ignored boolean
+--- @field changed_tick integer
 
 --- @type table<number, DiffState>
 local buffer_state = {}
@@ -356,7 +363,7 @@ local update_state_for_buf = function(bufnr)
     local diff = vim.async.await(generate_diff {
       rel_filename = bufname,
       file_bufnr = bufnr,
-    }) --[[@as {indices: IndicesHunk[], unified: string}?]]
+    }) --[[@as GeneratedDiff?]]
     if buffer_update_id[bufnr] ~= update_id then
       return
     end
@@ -400,6 +407,7 @@ local update_state_for_buf = function(bufnr)
       index_lines = index_lines,
       is_untracked = is_untracked,
       is_ignored = is_ignored,
+      changed_tick = diff.changed_tick,
     }
   end)
 end
@@ -409,6 +417,10 @@ local update_signs = function()
   local buf_state = buffer_state[curr_bufnr]
 
   if buf_state == nil then
+    return
+  end
+
+  if buf_state.changed_tick ~= vim.api.nvim_buf_get_changedtick(curr_bufnr) then
     return
   end
 

@@ -1278,6 +1278,73 @@ line3
   end)
 end
 
+T["hunk signs"]["refreshes after the buffer text changes"] = function()
+  local bufnr = prepare_diff(
+    [[line1
+line2
+line3
+]],
+    { "line1", "line2 changed", "line3" }
+  )
+  expect_sign(bufnr, 2, "DiffSignChange")
+
+  child.api.nvim_buf_set_lines(bufnr, 0, -1, true, { "line1", "line2 changed", "line3 extra" })
+  child.api.nvim_exec_autocmds("TextChanged", {})
+
+  expect_state(function()
+    local ns_id = child.api.nvim_create_namespace "GitHunks"
+    local marks = child.api.nvim_buf_get_extmarks(
+      bufnr,
+      ns_id,
+      { 2, 0 },
+      { 2, -1 },
+      { details = true }
+    )
+    return #marks == 1 and marks[1][4].number_hl_group == "DiffSignChange"
+  end)
+end
+
+T["hunk signs"]["skips signs computed for an older buffer revision"] = function()
+  child.lua_func(function(index_content)
+    _G.read_count = 0
+    M.read_index_file = function()
+      _G.read_count = _G.read_count + 1
+      local read_number = _G.read_count
+      return vim.async.run(
+        --- @return string, string, integer
+        function()
+          if read_number == 2 then
+            vim.async.sleep(100)
+          end
+          --- @diagnostic disable-next-line: redundant-return-value
+          return "", index_content, 0
+        end
+      )
+    end
+  end, "line1\n")
+  set_worktree_buffer("test.txt", { "line1", "line2" })
+  local bufnr = child.api.nvim_get_current_buf()
+  trigger_diff_update()
+
+  expect_state(function()
+    return child.lua_func(function()
+      return _G.read_count >= 2
+    end)
+  end)
+  child.api.nvim_buf_set_lines(bufnr, 0, -1, true, { "line1", "line2", "line3" })
+  child.lua_func(function()
+    vim.wait(200)
+  end)
+
+  local ns_id = child.api.nvim_create_namespace "GitHunks"
+  eq(#child.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, {}), 0)
+
+  trigger_diff_update()
+  expect_hunks(bufnr)
+  expect_sign(bufnr, 2, "DiffSignAdd")
+  expect_sign(bufnr, 3, "DiffSignAdd")
+end
+
 T["hunk signs"]["clears stale state when the index file is missing"] = function()
   local bufnr = prepare_diff(
     [[line1
